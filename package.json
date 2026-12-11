@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "nerd 모노레포 — apps/back(NestJS) · apps/front(Next.js). 루트는 오케스트레이션만, 의존성 0",
-  "packageManager": "pnpm@10.26.2",
+  "packageManager": "pnpm@10.34.7",
   "engines": {
     "node": ">=22"
   },
