@@ -510,13 +510,14 @@ docker exec -it "$cid" sh -lc '
 
 ```caddyfile
 <스토리지 서브도메인> {
-    @storage_write not method GET HEAD OPTIONS
-    respond @storage_write 405
+    @notread not method GET HEAD OPTIONS
+    respond @notread 405
+    header ?Cache-Control "private, max-age=86400, no-transform"
     reverse_proxy prod_nerd_storage_minio:9000
 }
 ```
 
-- **공개 경로는 읽기 전용이다** — 브라우저는 서명 GET 만 쓰고, 백엔드는 내부 별칭으로 쓴다. 이 두 줄을 빼면 쓰기가
+- **공개 경로는 읽기 전용이다** — 브라우저는 서명 GET 만 쓰고, 백엔드는 내부 별칭으로 쓴다. `@notread` 와 `respond` 두 줄을 빼면 쓰기가
   인터넷에 다시 열린다. 적용 순서와 배치 주의는 [tasks-storage-security.md](tasks-storage-security.md) 가 소유한다
 - **기존 프론트 도메인 블록은 건드리지 않는다.** 별도 블록이라 `route` 순서 함정과 무관하다
   (그 함정은 한 블록 안에서 `handle` 이 상호 배타적일 때 생긴다)

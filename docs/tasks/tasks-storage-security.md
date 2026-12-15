@@ -37,6 +37,14 @@
 | 2 | infra — 별칭 + 이미지 (커밋 2개, **한 번에** push, **squash 금지 — merge commit 으로 머지**) | 2단계 백업 직후. squash 하면 두 커밋이 하나가 돼 「이미지 커밋만 revert」를 할 수 없다. 별칭 커밋만 먼저 나가면 받을 수 없는 옛 이미지로 재배포된다 |
 | 3 | docs — **이 문서 포함** | **6단계까지 끝난 뒤.** 저장소가 공개라, 조치 전에 올리면 공격 안내가 된다. 브랜치 push 도 공개다 |
 
+**작업 브랜치 `fix/storage-presign-public-endpoint` 는 push 하지 않는다** — 코드·infra·문서 커밋이 함께 쌓여 있어 이 문서까지 공개된다.
+PR 마다 새 브랜치를 만들어 해당 커밋만 cherry-pick 한다.
+
+- PR 1 — `origin/main` 에서 새 브랜치 → 서명 코드와 뒤이은 주석 수정을 **커밋 하나로 합쳐** 올린다(`cherry-pick -n`)
+- PR 2 — **PR 1 이 머지된 뒤의 최신 `origin/main`** 에서 새 브랜치 → infra 커밋 2개만. PR 1 커밋이 섞이면 `deploy-back` 이 같이 뜬다
+- PR 3 — 6단계가 끝날 때까지 로컬에만 둔다
+- push 직전에 `git log --stat origin/main..<브랜치>` 로 의도한 파일만 있는지 본다
+
 ### 되돌리는 순서
 
 **역순으로만 되돌린다.** 4 가 적용된 채 1 을 revert 하면 서명 GET 이 403, 5 가 적용된 채 4 를 되돌리면 업로드가 405 다.
@@ -48,8 +56,8 @@
 |---|---|---|---|---|
 | 1 | presign 코드 배포 — 서명은 `S3_PUBLIC_URL`, I/O 는 `S3_ENDPOINT` | PR 머지 → `deploy-back` | 두 env 가 같은 현재 값에서는 **동작이 바뀌지 않는다**(spec 으로 고정). 이미지·오디오 표시 정상 | revert |
 | 2 | 백업 — 옛 이미지 tar + 데이터 디렉터리 tar (아래 「2. 백업」). **여기서 스토리지가 멈추고 3 이 끝나야 돌아온다** | 사람 | 이미지 tar 와 데이터 tar 를 `tar -tf` 로 읽어 본다, `.minio.sys/` 포함 | `docker service scale prod_nerd_storage_minio=1`. `No such image` 로 거부되면 「2. 백업」의 복구 명령 |
-| 3 | Silo 교체 — `infra/prod_nerd_storage.yml` 의 `image`(digest 고정) **+ 앱용 별칭 `nerd-storage`** | PR 2 머지 → `deploy-storage` (2 에서 멈춘 서비스가 여기서 다시 뜬다) | 워크플로의 `mc ready local` 스모크 통과, `docker service ps` 에 healthy, 서명 GET 200, 새 업로드 OK, 백엔드 컨테이너에서 `http://nerd-storage:9000/minio/health/live` 200 | 아래 「3. 롤백」 |
-| 4 | 서버 `<DEPLOY_DIR>/env/prod_nerd_back.env` 의 `S3_ENDPOINT` 를 `http://nerd-storage:9000` 으로. `S3_PUBLIC_URL` 은 그대로 | 사람 — 파일 수정 후 **`deploy-back` 워크플로를 수동 실행**(`workflow_dispatch`, main). ⚠️ `docker service update --force` 로는 **반영되지 않는다** — `env_file` 은 `docker stack deploy` 시점에 CLI 가 읽어 서비스 스펙에 박는다(격리 Swarm 실측: `--force` 후 옛 값, 재배포 후 새 값) | **컨테이너 env 에 새 값이 들어갔는지**, 새 업로드(얼굴 사진·삽화 생성·TTS) 성공, 서명 URL 이 공개 도메인이고 200, 백엔드 로그에 S3 오류 없음 | 값을 공개 주소로 되돌리고 `deploy-back` 재실행 |
+| 3 | Silo 교체 — `infra/prod_nerd_storage.yml` 의 `image`(digest 고정) **+ 앱용 별칭 `nerd-storage`** | PR 2 머지 → `deploy-storage` (2 에서 멈춘 서비스가 여기서 다시 뜬다) | **서비스 스펙 이미지가 `pgsty/silo`**(「2. 백업」의 `inspect` 명령 — 아래 항목들은 옛 이미지로도 통과한다), 워크플로의 `mc ready local` 스모크 통과, `docker ps` 에 healthy, 서명 GET 200, 새 업로드 OK, 백엔드 컨테이너에서 별칭 200(아래 「3. 별칭 확인」) | 아래 「3. 롤백」 |
+| 4 | 서버 `<DEPLOY_DIR>/env/prod_nerd_back.env` 의 `S3_ENDPOINT` 를 `http://nerd-storage:9000` 으로. `S3_PUBLIC_URL` 은 그대로 | 사람 — 파일 수정 후 **`deploy-back` 워크플로를 수동 실행**(`workflow_dispatch`, main). ⚠️ `docker service update --force` 로는 **반영되지 않는다** — `env_file` 은 `docker stack deploy` 시점에 CLI 가 읽어 서비스 스펙에 박는다(격리 Swarm 실측: `--force` 후 옛 값, 재배포 후 새 값) | **컨테이너 env 에 새 값이 들어갔는지**, 새 업로드(얼굴 사진·삽화 생성·TTS) 성공, 표지·삽화가 **화면에 실제로 보임**(서명이 실패해도 이미지 없이 응답하는 경로가 있다), 서명 URL 이 공개 도메인이고 200, 백엔드 로그에 S3 오류 없음. `S3_PUBLIC_URL` 은 `https://<도메인>` 형식 — 끝에 `/` 를 붙이지 않는다(하나는 서명이 같지만 둘이거나 경로가 붙으면 URL 이 달라지고, 스킴이 없으면 서명이 실패한다. 로컬 실측) | 값을 공개 주소로 되돌리고 `deploy-back` 재실행 |
 | 5 | Caddy 스토리지 블록을 읽기 전용으로 (아래 스니펫) | 사람 — `caddy validate` → `caddy reload` | 외부에서 서명 GET 200 · Range GET 206 · `PUT` 405 · `POST` 405 | 스니펫 두 줄 제거 → reload |
 | 6 | 앱 키 회전 — 기존 키 ID 는 서명 URL 로 이미 노출됐다 | 사람 — 아래 절차 | 새 키로 업로드·서명 GET OK, 옛 키로 요청 시 403 | 옛 키를 지우기 전까지는 env 만 되돌리면 된다 |
 
@@ -83,6 +91,35 @@ sudo tar -C <MINIO_DATA_DIR> --numeric-owner -cpf <백업 경로>/minio-data.tar
   docker service update --no-resolve-image --image minio/minio:RELEASE.2025-09-07T16-13-09Z \
     --replicas 1 prod_nerd_storage_minio
   ```
+- **중단 시간 기준** — PR 2 를 `main` 에 **머지하고 5분 안에 `deploy-storage` 가 시작되지 않으면** 기다리지 않고 되돌린다
+  (지난 배포는 시작부터 끝까지 약 1분이었다).
+  1. 대기 중인 실행을 취소하고 `cancelled` 로 끝났는지 본다. 실행이 목록에 아예 없으면 Actions 에서 `Deploy Storage`
+     워크플로를 비활성화한다 — 막아 두지 않으면 되돌린 뒤에 배포가 뒤늦게 돈다.
+     GitHub 장애로 둘 다 안 되면 기다리지 말고 2 를 먼저 한다
+  2. `docker service scale prod_nerd_storage_minio=1`
+- **시작했지만 실패했거나 5분 넘게 끝나지 않으면** 서비스 스펙의 이미지로 갈 길을 정한다. 끝나지 않은 실행은 먼저 취소한다.
+
+  ```bash
+  docker service inspect prod_nerd_storage_minio --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}'
+  ```
+
+  - `minio/minio` — 아직 교체되지 않았다. `scale …=1` 만 한다
+  - `pgsty/silo` — 배포는 됐고 확인만 실패했을 수 있다. 매니저에서 `docker ps` 로 컨테이너가 healthy 인지 먼저 본다
+    (`starting` 이면 1분쯤 뒤 다시). healthy 면 3단계 확인을 이어서 하고, 아니면 「3. 롤백」으로 간다
+- **다시 시도할 때** — 그 사이 쓰기가 있었으므로 ②(중단·데이터 tar)를 다시 한다. 그다음은 `main` 의 이미지에 따라 다르다.
+  - `scale …=1` 로만 되돌렸다면 `main` 은 Silo 그대로다. 비활성화했다면 워크플로를 다시 켜고 `deploy-storage` 를 수동
+    실행한다(`workflow_dispatch`, main)
+  - 「3. 롤백」을 거쳤다면 `main` 은 **옛 이미지**다. 수동 실행하면 옛 이미지가 배포된다. revert 커밋을 다시 revert 하는 PR 을
+    ② 전에 준비해 두고 ② 직후 머지한다(머지가 곧 배포다)
+
+### 3. 별칭 확인
+
+백엔드 이미지(slim)에는 curl 이 없어 node 로 부른다. `200` 이 찍혀야 4단계로 간다.
+
+```bash
+cid=$(docker ps -q --filter label=com.docker.swarm.service.name=prod_nerd_back_app | head -1)
+docker exec "$cid" node -e "fetch('http://nerd-storage:9000/minio/health/live').then(r=>console.log(r.status))"
+```
 
 ### 3. 롤백 — 옛 이미지는 레지스트리에 없다
 
@@ -97,7 +134,7 @@ sudo tar -C <MINIO_DATA_DIR> --numeric-owner -cpf <백업 경로>/minio-data.tar
      되돌린 값은 **태그만** 있어야 한다. `load` 한 이미지에는 레지스트리 digest 가 남지 않아
      `@sha256:…` 참조로는 찾지 못한다(로컬 실측)
   3. `could not be accessed on a registry` 경고는 예상된 것이다 — 노드에 같은 태그가 있으면 그것으로 뜬다
-  4. 확인은 3단계와 같다(헬스체크·서명 GET·업로드). **2분 뒤에도 healthy 인지** 다시 본다
+  4. 확인은 3단계와 같다(헬스체크·서명 GET·업로드). 단, 스펙 이미지는 `minio/minio` 여야 한다. **2분 뒤에도 healthy 인지** 다시 본다
 - ⚠️ **1 을 빼먹고 배포했다면** 태스크가 `No such image` 로 거부되고 서비스가 멈춘 채 남는다. 뒤늦게 `load` 하고 재배포해도
   뜨지 않는다(스펙이 그대로라 새 태스크를 만들지 않는다). `load` 뒤
   `docker service update --force prod_nerd_storage_minio` 로 다시 띄운다.
@@ -122,18 +159,27 @@ sudo tar -C <MINIO_DATA_DIR> --numeric-owner -cpf <백업 경로>/minio-data.tar
 
 ### 5. Caddy 스니펫
 
-스토리지 서브도메인 블록에서 **`reverse_proxy` 와 같은 블록 안, 그 앞**에 둔다. Host 는 바꾸지 않는다
+아래 `@notread` 와 `respond` 두 줄을 스토리지 서브도메인 블록에서 **`reverse_proxy` 와 같은 블록 안, 그 앞**에 둔다. Host 는 바꾸지 않는다
 (`header_up Host` 를 넣으면 서명이 깨진다).
 
 🚫 `reverse_proxy` 가 `handle { }` 안에 있는데 이 두 줄을 바깥에 두면 **차단이 조용히 무시된다** — Caddy 는
 `handle` 을 `respond` 보다 먼저 평가하고 거기서 끝낸다(로컬 실측: PUT 이 200 으로 통과). 적용 전에 현재 블록 모양을 본다.
 그래서 5단계의 「외부에서 PUT 405」 확인은 생략할 수 없다.
 
+적용할 블록 전체다. 현재 블록에 `@notread` 와 `respond` 두 줄만 더한 것이다.
+
 ```caddy
-@storage_write not method GET HEAD OPTIONS
-respond @storage_write 405
-reverse_proxy prod_nerd_storage_minio:9000
+<스토리지 서브도메인> {
+	@notread not method GET HEAD OPTIONS
+	respond @notread 405
+	header ?Cache-Control "private, max-age=86400, no-transform"
+	reverse_proxy prod_nerd_storage_minio:9000
+}
 ```
+
+로컬 실측(2026-12-15, Caddy 2.11.9 + 고정한 Silo, 주소만 시험 값) — `caddy validate` 통과 · 서명 GET 200 · Range 206 ·
+PUT·POST·DELETE·PATCH 405. `Cache-Control` 은 객체에 없으면 기본값이 붙고, 있으면 객체 값이 유지된다.
+CORS preflight(`OPTIONS`)는 MinIO 까지 가서 204 — 허용한 origin 에만 `Access-Control-Allow-Origin` 이 붙는다.
 
 - 서명 URL 에 `HEAD` 를 보내면 403 이 정상이다 — GET 으로 서명했기 때문. 브라우저는 HEAD 를 쓰지 않는다.
 - 이 차단은 **공개 경로만** 막는다. 같은 overlay 망 안의 경로는 여전히 열려 있다 — 그래서 3단계(Silo)가 필요하다.
