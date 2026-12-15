@@ -17,14 +17,24 @@
 
 services:
   minio:
-    # MinIO 는 semver 가 아니라 날짜 기반 릴리스 태그를 쓴다. mysql:8.4 · redis:7-alpine 과 같이
-    # **여기에 고정**한다 — 태그를 env 로 빼면 무엇이 도는지 diff 에 안 보인다.
+    # **Silo — MinIO 커뮤니티판의 유지되는 포크(Pigsty, github.com/pgsty/minio)** 다.
+    # MinIO 업스트림은 2025-10 부터 커뮤니티 이미지를 내지 않고 2026-04 저장소가 archived 됐다.
+    # 전에 쓰던 `minio/minio:RELEASE.2025-09-07T16-13-09Z` 는 2026-12-14 실측으로 Docker Hub·quay·
+    # dl.min.io 어디서도 받을 수 없고 보안 수정도 더 나오지 않아 교체했다.
+    # Silo 는 저장 포맷·`MINIO_*` env·`_FILE` 시크릿을 그대로 받고, 엔트리포인트가 `server` 를 silo 로
+    # 번역하므로 command 도 그대로다. 베이스는 RHEL9 이고 아래 user 1000:1000 으로 기동·쓰기를 확인했다.
     #
-    # ⚠️ 2026-09-07 실측: 이 태그가 Docker Hub `minio/minio` 의 **최신**이고 1년째 갱신이 없다.
-    #    커뮤니티 에디션 정책 변경의 결과로 보인다. 보안 패치가 더 오지 않는다는 뜻이므로,
-    #    대회가 끝나고 계속 쓸 거라면 그때 대안(Garage 등)을 재검토한다.
-    #    linux/arm64 지원 확인됨(58MB).
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    # 2026-12-14 로컬 실측(가짜 자격증명·임시 볼륨, 위 구 버전을 소스 빌드해 대조):
+    #   구 버전이 쓴 볼륨 → Silo 기동·기존 객체 조회·서명 GET·새 업로드·삭제 PASS,
+    #   구 → Silo → 구 로 되돌리기 PASS, 아래 헬스체크 `mc ready local` OK.
+    # 🚫 **Silo 에서 `mc admin config set` 을 하지 않는다** — 구 버전이 모르는 키가 설정 파일에 적혀 되돌렸을 때
+    #    준비 상태(cluster 503)가 되지 못한다. 설정은 아래 environment 처럼 이 파일로만 바꾼다.
+    #
+    # **태그 + digest 로 고정**한다. 태그만 두면 포크 쪽에서 같은 태그를 다시 밀었을 때 검증하지 않은
+    # 바이너리가 조용히 배포된다 — 서드파티 포크라 업스트림보다 이 위험을 더 무겁게 본다.
+    # digest 는 멀티아치 index 다(arm64·amd64). 올릴 때는 새 태그의 index digest 를
+    # `docker buildx imagetools inspect <image>:<tag>` 로 확인해 태그와 함께 바꾼다.
+    image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z@sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293
 
     # 🚫 root 로 돌리지 않는다. 데이터 디렉터리를 이 uid 로 미리 chown 해 두어야 한다
     # (`chown -R 1000:1000 <MINIO_DATA_DIR>`). 호스트 계정 uid 와 같을 필요는 없다 —
@@ -77,9 +87,11 @@ services:
         aliases:
           - nerd-storage
 
-    # ⚠️ **첫 배포에서 healthy 로 올라오는지 반드시 확인한다.** MinIO 이미지 구성은 릴리스마다 달라
-    #    `mc` 가 없을 수 있다. healthy 가 안 되면 재시작 루프에 빠지므로, 그때는 이 블록을 지우고
-    #    재배포한다 (미검증 — 이 레포에서 아직 배포한 적 없다).
+    # ⚠️ **배포 후 healthy 로 올라오는지 반드시 확인한다.** 이미지 구성은 릴리스마다 달라
+    #    `mc` 가 없을 수 있다. healthy 가 안 되면 태스크가 종료되고, 종료 코드가 0 이면
+    #    `on-failure` 로는 다시 뜨지 않아 **멈춘 채 남는다**. 그때는 이 블록을 지우고 재배포한다.
+    #    Silo 이미지는 `/usr/bin/mc`(`mcli` 도 함께)를 담고 있고, user 1000:1000 으로
+    #    `mc ready local` 이 통과함을 로컬에서 확인했다(2026-12-14). 이미지를 올릴 때 다시 확인한다.
     healthcheck:
       test: ['CMD', 'mc', 'ready', 'local']
       interval: 15s
