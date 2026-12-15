@@ -3,7 +3,9 @@
 #   docker stack deploy -c prod_nerd_storage.yml prod_nerd_storage   (파일명 = 스택명)
 #
 # 서비스 DNS = `<스택>_<서비스>` → **`prod_nerd_storage_minio`**
-# 앱은 S3_ENDPOINT 로 이 이름을 받는다 (서버 .env). 리버스 프록시도 같은 망에서 이 이름으로 붙는다.
+# 리버스 프록시는 같은 망에서 이 이름으로 붙는다(Host 는 공개 도메인 그대로 넘긴다).
+# 🚫 **앱의 S3_ENDPOINT 에는 이 이름을 쓰지 않는다** — MinIO·Silo 는 밑줄이 든 Host 를 400
+#    `invalid hostname` 으로 거부한다(2026-12-15 로컬 실측). 앱은 아래 별칭 `nerd-storage` 로 붙는다.
 #
 # **왜 파일시스템이 아니라 S3 인가** — 자체 호스팅으로 시작하지만 커지면 관리형(R2·S3)으로 옮긴다.
 # S3 API 로 두면 그 이전이 **엔드포인트·키 교체**로 끝난다. 파일시스템 어댑터였다면 재작성이다.
@@ -41,10 +43,12 @@ services:
       MINIO_ROOT_USER_FILE: /run/secrets/prod_nerd_storage_root_user
       MINIO_ROOT_PASSWORD_FILE: /run/secrets/prod_nerd_storage_root_pw
 
-      # ── 리버스 프록시 뒤에서 서명 URL 을 쓰기 위한 필수 설정 ⭐ ────────────────
-      # 🚫 **이 값을 비우면 서명 URL 이 브라우저에서 403 이 난다.** MinIO 는 요청의 Host 로 서명을
-      #    검증하는데, 내부 DNS(prod_nerd_storage_minio:9000)와 브라우저가 보는 외부 주소가 다르다.
-      #    이 값이 "외부에서 나를 부르는 이름"을 알려 준다. 값은 서버 .env 가 정한다.
+      # ── 외부에서 이 서버를 부르는 이름 ─────────────────────────────────────────
+      # ⚠️ **이 값은 서명 검증에 관여하지 않는다.** MinIO 는 SigV4 를 검증할 때 요청의 Host 헤더를
+      #    그대로 쓴다(cmd/signature-v4-utils.go). 서명 URL 이 브라우저에서 통과하려면
+      #    ① 백엔드가 처음부터 공개 주소로 서명하고(S3_PUBLIC_URL — s3-storage.adapter.ts 의
+      #    presignClient) ② 리버스 프록시가 Host 를 바꾸지 않고 넘기면 된다.
+      #    이 값은 MinIO 가 자기 외부 주소를 알아야 하는 곳(콘솔 등)에 쓰인다. 공개 주소와 같은 값을 둔다.
       MINIO_SERVER_URL: ${MINIO_SERVER_URL}
 
       # 브라우저가 서명 URL 로 직접 받으므로 CORS 가 필요하다.
@@ -68,7 +72,10 @@ services:
       - minio-data:/data
 
     networks:
-      - shared
+      shared:
+        # 앱용 이름 — S3_ENDPOINT=http://nerd-storage:9000. 밑줄이 없어야 한다(파일 머리 주석).
+        aliases:
+          - nerd-storage
 
     # ⚠️ **첫 배포에서 healthy 로 올라오는지 반드시 확인한다.** MinIO 이미지 구성은 릴리스마다 달라
     #    `mc` 가 없을 수 있다. healthy 가 안 되면 재시작 루프에 빠지므로, 그때는 이 블록을 지우고
