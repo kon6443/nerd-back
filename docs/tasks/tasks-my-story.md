@@ -471,13 +471,13 @@ S3 클라이언트가 필요하다. 기존 스택으로는 안 풀린다 — S3 
 | 어디 | 키 | 값의 성격 |
 |---|---|---|
 | GitHub Secret | `MINIO_DATA_DIR` | `<블록볼륨 마운트>/nerd/prod/storage/data` |
-| GitHub Secret | `MINIO_SERVER_URL` | `https://<스토리지 서브도메인>` — **서명 URL 이 이 이름으로 서명된다** |
+| GitHub Secret | `MINIO_SERVER_URL` | `https://<스토리지 서브도메인>` — ⚠️ 서명 검증과 무관하다(2026-12-14 정정). 서명 URL 은 백엔드가 `S3_PUBLIC_URL` 로 서명한다 |
 | GitHub Secret | `STORAGE_CORS_ORIGINS` | `https://<서비스 도메인>` (프론트 오리진). 🚫 `*` 금지 |
 | Swarm secret | `prod_nerd_storage_root_user` · `_root_pw` | 매니저에서 사람이 1회 생성 |
-| 백엔드 서버 `.env` | `S3_ENDPOINT` | **내부** overlay DNS — `http://prod_nerd_storage_minio:9000` (TLS 불필요) |
+| 백엔드 서버 `.env` | `S3_ENDPOINT` | **내부** overlay 별칭 — `http://nerd-storage:9000` (TLS 불필요). 🚫 `prod_nerd_storage_minio` 는 밑줄 때문에 MinIO 가 400 으로 거부한다 |
 | 백엔드 서버 `.env` | `S3_PUBLIC_URL` | **외부** 주소 — `MINIO_SERVER_URL` 과 같은 값 |
-| 백엔드 서버 `.env` | `S3_BUCKET` · `S3_REGION` | 리전은 스택의 `MINIO_REGION` 과 **반드시 일치** |
-| 백엔드 서버 `.env` | `S3_ACCESS_KEY` · `S3_SECRET_KEY` | 🚫 root 가 아니라 **버킷 하나만 접근하는 앱 전용 키** |
+| 백엔드 서버 `.env` | `S3_BUCKET_NAME` · `S3_REGION` | 리전은 스택의 `MINIO_REGION` 과 **반드시 일치** |
+| 백엔드 서버 `.env` | `S3_ACCESS_KEY_ID` · `S3_SECRET_ACCESS_KEY` | 🚫 root 가 아니라 **버킷 하나만 접근하는 앱 전용 키** |
 
 **서브도메인을 쓴다** — 경로 프리픽스(`/storage/*`)로 두지 않는다. S3 서명은 경로를 포함해서 계산되므로
 프록시가 프리픽스를 떼면 클라이언트가 서명한 것과 서버가 계산한 것이 어긋난다.
@@ -510,13 +510,19 @@ docker exec -it "$cid" sh -lc '
 
 ```caddyfile
 <스토리지 서브도메인> {
+    @storage_write not method GET HEAD OPTIONS
+    respond @storage_write 405
     reverse_proxy prod_nerd_storage_minio:9000
 }
 ```
 
+- **공개 경로는 읽기 전용이다** — 브라우저는 서명 GET 만 쓰고, 백엔드는 내부 별칭으로 쓴다. 이 두 줄을 빼면 쓰기가
+  인터넷에 다시 열린다. 적용 순서와 배치 주의는 [tasks-storage-security.md](tasks-storage-security.md) 가 소유한다
 - **기존 프론트 도메인 블록은 건드리지 않는다.** 별도 블록이라 `route` 순서 함정과 무관하다
   (그 함정은 한 블록 안에서 `handle` 이 상호 배타적일 때 생긴다)
-- `MINIO_SERVER_URL` 이 **이 서브도메인과 정확히 같아야 한다.** 다르면 서명 URL 이 403 이다
+- 백엔드 `S3_PUBLIC_URL` 이 **이 서브도메인과 정확히 같아야 하고, 프록시는 Host 를 바꾸지 않고 넘겨야 한다.**
+  MinIO 는 요청 Host 로 서명을 검증한다 — 어긋나면 서명 URL 이 403 이다.
+  (2026-12-14 정정: 예전에는 `MINIO_SERVER_URL` 이 이를 정한다고 적었으나 그 값은 서명 검증에 쓰이지 않는다)
 - 인증서는 Caddy 가 자동 발급한다. DuckDNS 는 와일드카드라 서브도메인 등록이 따로 필요 없다
   (2026-09-07 DNS 실측: 임의 서브도메인이 같은 IP 로 해석됨)
 - ⚠️ **Caddy 가 스토리지 스택과 같은 overlay 망에 있어야** 서비스 DNS 로 닿는다.
@@ -535,7 +541,7 @@ docker exec -it "$cid" sh -lc '
 - [ ] 스택 배포
 - [ ] 버킷 생성 + **앱 전용 액세스 키** 발급 (🚫 root 자격증명을 앱에 주지 않는다)
 - [ ] 리버스 프록시 라우트 (09-07 확인: 설정 가능)
-- [ ] 백엔드 `.env` — `S3_ENDPOINT` · `S3_PUBLIC_URL` · `S3_BUCKET` · `S3_ACCESS_KEY` · `S3_SECRET_KEY`
+- [ ] 백엔드 `.env` — `S3_ENDPOINT` · `S3_PUBLIC_URL` · `S3_BUCKET_NAME` · `S3_ACCESS_KEY_ID` · `S3_SECRET_ACCESS_KEY`
 
 **미검증** — 이 스택은 아직 배포한 적이 없다. 특히 `healthcheck` 의 `mc ready local` 은 MinIO
 릴리스마다 이미지 구성이 달라 **첫 배포에서 healthy 로 뜨는지 확인해야 한다.** 안 되면 그 블록을

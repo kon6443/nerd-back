@@ -188,7 +188,7 @@ export interface StoragePort {
 
 * **`S3StorageAdapter`**: `@aws-sdk/client-s3` 및 `@aws-sdk/s3-request-presigner` 사용.
 * **환경변수 분리**:
-  * `S3_ENDPOINT`: 내부 접근용 (예: `http://localhost:9000` 또는 Docker 서비스명)
+  * `S3_ENDPOINT`: 내부 접근용 (예: `http://localhost:9000` 또는 밑줄 없는 네트워크 별칭 `http://nerd-storage:9000`. 🚫 `prod_nerd_storage_minio` 는 MinIO 가 400 으로 거부)
   * `S3_PUBLIC_URL`: 서명 URL 발급용 (브라우저 접근 호스트)
   * `S3_BUCKET_NAME`: 버킷명 (기본 `nerd-storage`)
   * `STORAGE_KEY_PREFIX`: `dev/` (로컬/테스트 환경 격리용)
