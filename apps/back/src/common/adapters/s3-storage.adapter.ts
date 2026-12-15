@@ -16,6 +16,15 @@ export const S3_TIMEOUT_MS = 30_000;
 export class S3StorageAdapter implements StoragePort {
   private readonly logger = new Logger(S3StorageAdapter.name);
   private readonly s3Client: S3Client;
+  /**
+   * 서명 URL 전용 클라이언트. 엔드포인트가 브라우저가 부르는 **공개 주소**(`S3_PUBLIC_URL`)다.
+   *
+   * SigV4 서명은 `host` 에 묶인다(`X-Amz-SignedHeaders=host`). 내부 주소로 서명한 뒤 호스트만
+   * 문자열 치환하면 서명이 맞지 않아 403 이 난다 — 그래서 처음부터 공개 주소로 서명한다.
+   * 서명은 로컬 계산이라 이 클라이언트는 공개 주소로 요청을 보내지 않는다.
+   * `S3_PUBLIC_URL` 이 없으면 I/O 클라이언트를 그대로 쓴다.
+   */
+  private readonly presignClient: S3Client;
   private readonly bucketName: string;
   private readonly keyPrefix: string;
 
@@ -28,12 +37,20 @@ export class S3StorageAdapter implements StoragePort {
     this.bucketName = this.configService.get<string>('S3_BUCKET_NAME') || 'nerd-storage';
     this.keyPrefix = this.configService.get<string>('STORAGE_KEY_PREFIX') || 'dev/';
 
-    this.s3Client = new S3Client({
-      region,
-      endpoint: endpoint || undefined,
-      forcePathStyle: true, // MinIO 호환성 필수
-      credentials: accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey } : undefined,
-    });
+    const credentials =
+      accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey } : undefined;
+    const createClient = (clientEndpoint: string | undefined) =>
+      new S3Client({
+        region,
+        endpoint: clientEndpoint || undefined,
+        forcePathStyle: true, // MinIO 호환성 필수
+        credentials,
+      });
+
+    // I/O(Put·Get·Delete)는 S3_ENDPOINT 로 — 운영에서는 내부 서비스 주소를 둘 수 있다.
+    this.s3Client = createClient(endpoint);
+    const publicUrl = this.configService.get<string>('S3_PUBLIC_URL');
+    this.presignClient = publicUrl ? createClient(publicUrl) : this.s3Client;
   }
 
   async upload(key: string, buffer: Buffer, mimeType: string): Promise<string> {
@@ -60,20 +77,10 @@ export class S3StorageAdapter implements StoragePort {
       Key: key,
     });
 
-    const signedUrl = await getSignedUrl(this.s3Client, command, {
+    return getSignedUrl(this.presignClient, command, {
       expiresIn: expiresInSeconds,
       ...(signingDate ? { signingDate } : {}),
     });
-
-    // MinIO 서명 URL 함정 대응: S3_PUBLIC_URL 이 있으면 내부 DNS 호스트를 외부 호스트로 치환
-    const publicUrl = this.configService.get<string>('S3_PUBLIC_URL');
-    const endpoint = this.configService.get<string>('S3_ENDPOINT');
-
-    if (publicUrl && endpoint) {
-      return signedUrl.replace(endpoint, publicUrl);
-    }
-
-    return signedUrl;
   }
 
   async download(key: string): Promise<Buffer> {
