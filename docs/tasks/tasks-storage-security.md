@@ -1,6 +1,8 @@
 # 스토리지(MinIO) 보안 조치 — 공개 경로 읽기 전용화 + Silo 교체
 
-> **왜** — 운영 MinIO(`RELEASE.2025-09-07`)에 high 취약점 5건이 미수정이다. 그중 CVE-2026-41145 는
+> **상태(2026-12-16)** — 1~6단계 완료, 옛 앱 키도 삭제했다. 결과와 남은 일은 아래 「실행 결과」.
+>
+> **왜(조치 전 상황)** — 운영 MinIO(`RELEASE.2025-09-07`)에 high 취약점 5건이 미수정이다. 그중 CVE-2026-41145 는
 > **access key ID 만으로 인증 없이 객체를 쓴다.** 그런데 서명 URL 의 `X-Amz-Credential` 에 앱 키 ID 가
 > 평문으로 들어 있어, 이미지 URL 을 한 번 본 사람은 누구나 그 전제를 갖춘다. 스토리지 서브도메인은
 > 공개돼 있다. 게다가 그 이미지는 이제 **어느 레지스트리에서도 받을 수 없다**(2026-12-14 실측) —
@@ -9,6 +11,25 @@
 > **결정(2026-12-14, 사용자 승인)** — C(공개 경로 GET 전용 + 백엔드 내부 주소) → A(Silo 이미지 교체).
 > 관리형(OCI Object Storage) 이전은 하지 않는다 — 무료 API 요청 월 5만 건이 이미지 GET 에 비해 작고,
 > S3 호환 API 의 CORS 지원이 확인되지 않았다.
+
+## 실행 결과 (2026-12-15 ~ 16)
+
+| # | 결과 |
+|---|---|
+| 1 | PR #96 배포. 운영 백엔드가 만든 서명 URL(표지·페이지 이미지·오디오)이 모두 206, host 는 공개 주소 |
+| 2 | 이미지 tar 와 데이터 tar(2,027 엔트리, `.minio.sys` 포함) 저장. prune 이 도는 디스크와 다른 볼륨에 두었다 |
+| 3 | PR #97 을 merge commit 으로 머지 → `deploy-storage` 성공. 스펙 이미지 `pgsty/silo`(고정한 digest), healthy, 객체 438개 유지, 버킷 private, 업로드·삭제 OK, 백엔드에서 별칭 200. **중단 약 3분 14초**(2 의 `scale=0` 부터 Silo 시작까지) |
+| 4 | `S3_ENDPOINT` 를 별칭으로 바꾸고 `deploy-back` 수동 실행 성공. 컨테이너 env 반영 확인, 앱 키로 내부 Put·Get·Delete OK, 서명 GET 206, S3 오류 로그 0건 |
+| 5 | 외부에서 서명 GET·Range 206, `Cache-Control` 유지, PUT·POST·DELETE·PATCH 405, OPTIONS 204 |
+| 6 | 새 키를 옛 키와 같은 정책(`readwrite`)으로 추가, env 교체 → `deploy-back` 수동 실행 성공. 태스크 3개 모두 새 키, Put·Get·Delete OK, 새 키로 서명한 GET 206. **옛 키는 12-16 09:05 KST 에 삭제**(새 키 배포 15시간 뒤) — 남은 사용자는 새 키 1개, 옛 키 PutObject 는 403 `InvalidAccessKeyId`, 새 키 Put·Delete OK, 운영 서명 GET(표지·이미지·오디오) 206 |
+
+**남은 일**
+
+- [x] 옛 키 삭제
+- [ ] 로컬 `apps/back/.env` 키 교체
+- [ ] (후속) 앱 키 정책을 `readwrite` 에서 버킷 하나로 한정
+
+**미검증** — 로그인이 필요한 실제 화면의 업로드 흐름(얼굴 사진·삽화 생성·TTS). 앱 키로 Put·Get·Delete 를 직접 시험한 것으로 대신했다.
 
 ## 배경 사실 (근거)
 
@@ -50,11 +71,11 @@ PR 마다 새 브랜치를 만들어 해당 커밋만 cherry-pick 한다.
 **역순으로만 되돌린다.** 4 가 적용된 채 1 을 revert 하면 서명 GET 이 403, 5 가 적용된 채 4 를 되돌리면 업로드가 405 다.
 3 은 별칭만 남기면 단독으로 되돌릴 수 있다.
 
-**5 를 4 보다 먼저 하면 백엔드 업로드가 전부 405 로 깨진다.** 백엔드가 지금 공개 주소로 쓰기 때문이다.
+**5 를 4 보다 먼저 하면 백엔드 업로드가 전부 405 로 깨진다.** 4 를 하기 전의 백엔드는 공개 주소로 쓰기 때문이다.
 
 | # | 무엇 | 누가 / 어떻게 | 확인 | 롤백 |
 |---|---|---|---|---|
-| 1 | presign 코드 배포 — 서명은 `S3_PUBLIC_URL`, I/O 는 `S3_ENDPOINT` | PR 머지 → `deploy-back` | 두 env 가 같은 현재 값에서는 **동작이 바뀌지 않는다**(spec 으로 고정). 이미지·오디오 표시 정상 | revert |
+| 1 | presign 코드 배포 — 서명은 `S3_PUBLIC_URL`, I/O 는 `S3_ENDPOINT` | PR 머지 → `deploy-back` | 두 env 가 같은 값이면 **동작이 바뀌지 않는다**(spec 으로 고정). 이미지·오디오 표시 정상 | revert |
 | 2 | 백업 — 옛 이미지 tar + 데이터 디렉터리 tar (아래 「2. 백업」). **여기서 스토리지가 멈추고 3 이 끝나야 돌아온다** | 사람 | 이미지 tar 와 데이터 tar 를 `tar -tf` 로 읽어 본다, `.minio.sys/` 포함 | `docker service scale prod_nerd_storage_minio=1`. `No such image` 로 거부되면 「2. 백업」의 복구 명령 |
 | 3 | Silo 교체 — `infra/prod_nerd_storage.yml` 의 `image`(digest 고정) **+ 앱용 별칭 `nerd-storage`** | PR 2 머지 → `deploy-storage` (2 에서 멈춘 서비스가 여기서 다시 뜬다) | **서비스 스펙 이미지가 `pgsty/silo`**(「2. 백업」의 `inspect` 명령 — 아래 항목들은 옛 이미지로도 통과한다), 워크플로의 `mc ready local` 스모크 통과, `docker ps` 에 healthy, 서명 GET 200, 새 업로드 OK, 백엔드 컨테이너에서 별칭 200(아래 「3. 별칭 확인」) | 아래 「3. 롤백」 |
 | 4 | 서버 `<DEPLOY_DIR>/env/prod_nerd_back.env` 의 `S3_ENDPOINT` 를 `http://nerd-storage:9000` 으로. `S3_PUBLIC_URL` 은 그대로 | 사람 — 파일 수정 후 **`deploy-back` 워크플로를 수동 실행**(`workflow_dispatch`, main). ⚠️ `docker service update --force` 로는 **반영되지 않는다** — `env_file` 은 `docker stack deploy` 시점에 CLI 가 읽어 서비스 스펙에 박는다(격리 Swarm 실측: `--force` 후 옛 값, 재배포 후 새 값) | **컨테이너 env 에 새 값이 들어갔는지**, 새 업로드(얼굴 사진·삽화 생성·TTS) 성공, 표지·삽화가 **화면에 실제로 보임**(서명이 실패해도 이미지 없이 응답하는 경로가 있다), 서명 URL 이 공개 도메인이고 200, 백엔드 로그에 S3 오류 없음. `S3_PUBLIC_URL` 은 `https://<도메인>` 형식 — 끝에 `/` 를 붙이지 않는다(하나는 서명이 같지만 둘이거나 경로가 붙으면 URL 이 달라지고, 스킴이 없으면 서명이 실패한다. 로컬 실측) | 값을 공개 주소로 되돌리고 `deploy-back` 재실행 |
@@ -106,7 +127,7 @@ sudo tar -C <MINIO_DATA_DIR> --numeric-owner -cpf <백업 경로>/minio-data.tar
   - `minio/minio` — 아직 교체되지 않았다. `scale …=1` 만 한다
   - `pgsty/silo` — 배포는 됐고 확인만 실패했을 수 있다. 매니저에서 `docker ps` 로 컨테이너가 healthy 인지 먼저 본다
     (`starting` 이면 1분쯤 뒤 다시). healthy 면 3단계 확인을 이어서 하고, 아니면 「3. 롤백」으로 간다
-- **다시 시도할 때** — 그 사이 쓰기가 있었으므로 ②(중단·데이터 tar)를 다시 한다. 그다음은 `main` 의 이미지에 따라 다르다.
+- **다시 시도할 때** — 그 사이 쓰기가 있었으므로 ②(중단·데이터 tar)를 다시 한다. tar 는 **다른 파일명**으로 떠서 교체 전 백업을 덮어쓰지 않는다. 그다음은 `main` 의 이미지에 따라 다르다.
   - `scale …=1` 로만 되돌렸다면 `main` 은 Silo 그대로다. 비활성화했다면 워크플로를 다시 켜고 `deploy-storage` 를 수동
     실행한다(`workflow_dispatch`, main)
   - 「3. 롤백」을 거쳤다면 `main` 은 **옛 이미지**다. 수동 실행하면 옛 이미지가 배포된다. revert 커밋을 다시 revert 하는 PR 을
@@ -123,9 +144,9 @@ docker exec "$cid" node -e "fetch('http://nerd-storage:9000/minio/health/live').
 
 ### 3. 롤백 — 옛 이미지는 레지스트리에 없다
 
-옛 이미지는 **운영 노드의 로컬 캐시에만** 있다(2026-12-15 확인: 태그 `<none>`, 서비스 스펙이
-`minio/minio:RELEASE.2025-09-07T16-13-09Z@sha256:14cea493…` 로 digest 참조). Silo 로 바꾸면 그 이미지는
-「쓰지 않는 이미지」가 되고, 디스크 임계치에서 도는 root cron 의 `docker system prune -af` 에 **지워진다.**
+옛 이미지는 **백업 tar 에만 있다고 본다.** 교체 전에는 운영 노드의 로컬 캐시에만 있었고(2026-12-15 확인: 태그 `<none>`,
+서비스 스펙이 `minio/minio:RELEASE.2025-09-07T16-13-09Z@sha256:14cea493…` 로 digest 참조), Silo 로 바꾼 지금은
+「쓰지 않는 이미지」라 디스크 임계치에서 도는 root cron 의 `docker system prune -af` 에 **언제든 지워질 수 있다.**
 
 - **되돌릴 때**
   1. 운영 노드에서 `docker load -i <tar>` → `docker image ls minio/minio` 에 태그가 보이는지 확인
@@ -151,8 +172,8 @@ docker exec "$cid" node -e "fetch('http://nerd-storage:9000/minio/health/live').
     # 이어서 위 1~4. 옛 이미지 yml 이 이미 배포돼 있으면 docker service scale prod_nerd_storage_minio=1
     ```
   - 🚫 **전체 복원은 데이터가 손상됐을 때만 쓴다.** 백업 뒤에 올라온 객체가 사라져 DB 의 키가 깨진 이미지를 가리키고,
-    앱 키를 이미 바꿨다면 새 키도 사라져 백엔드가 403 을 받는다(env 를 옛 키로 되돌려야 한다).
-    기존 디렉터리는 지우지 말고 옆으로 옮긴 뒤 푼다.
+    앱 키를 이미 바꿨다면 새 키도 사라지고 **지운 옛 키가 되살아난다.** 복원 직후 새 키를 다시 만들고 옛 키를 지운다(「6. 앱 키 회전」).
+    서비스를 먼저 멈추고(`scale …=0`, 컨테이너가 없는지 확인), 기존 디렉터리는 지우지 말고 옆으로 옮긴 뒤 새 디렉터리에 푼다.
 
 위 롤백은 격리된 Swarm(Docker 24)에서 이 yml 로 실측했다(2026-12-15) — 구 → Silo → 구 이미지 삭제 → tar `load` →
 이미지만 되돌린 yml 배포. 옛 이미지는 소스 빌드본에 `mc` 를 얹은 것이라, 공식 이미지 자체로는 **미검증**이다.
@@ -166,7 +187,7 @@ docker exec "$cid" node -e "fetch('http://nerd-storage:9000/minio/health/live').
 `handle` 을 `respond` 보다 먼저 평가하고 거기서 끝낸다(로컬 실측: PUT 이 200 으로 통과). 적용 전에 현재 블록 모양을 본다.
 그래서 5단계의 「외부에서 PUT 405」 확인은 생략할 수 없다.
 
-적용할 블록 전체다. 현재 블록에 `@notread` 와 `respond` 두 줄만 더한 것이다.
+적용한 블록 전체다(2026-12-15). 조치 전 블록에 `@notread` 와 `respond` 두 줄만 더한 것이다.
 
 ```caddy
 <스토리지 서브도메인> {
@@ -182,7 +203,7 @@ PUT·POST·DELETE·PATCH 405. `Cache-Control` 은 객체에 없으면 기본값�
 CORS preflight(`OPTIONS`)는 MinIO 까지 가서 204 — 허용한 origin 에만 `Access-Control-Allow-Origin` 이 붙는다.
 
 - 서명 URL 에 `HEAD` 를 보내면 403 이 정상이다 — GET 으로 서명했기 때문. 브라우저는 HEAD 를 쓰지 않는다.
-- 이 차단은 **공개 경로만** 막는다. 같은 overlay 망 안의 경로는 여전히 열려 있다 — 그래서 3단계(Silo)가 필요하다.
+- 이 차단은 **공개 경로만** 막는다. 내부 망 경로의 취약점은 3단계(Silo 교체, 완료)가 맡는다.
 
 ### 6. 앱 키 회전
 
@@ -204,7 +225,8 @@ docker exec -it "$cid" sh -c 'mc alias set root http://127.0.0.1:9000 \
 4. 로컬 `apps/back/.env` 도 교체 — `pnpm back templates:webp` · `sessions:webp` 가 쓴다.
 
 ⚠️ **5단계 이후 로컬에서 공개 주소로 쓰기는 405 다** — 위 두 스크립트와, `STORAGE_PROVIDER=s3` 로 띄운
-`pnpm back dev` 의 업로드가 해당한다. `S3_ENDPOINT` 를 터널 주소로 두거나 로컬은 `STORAGE_PROVIDER=local` 을 쓴다.
+`pnpm back dev` 의 업로드가 해당한다. 쓰기가 필요하면 `S3_ENDPOINT` 를 터널 주소로 둔다.
+🚫 업로드·삭제에 `STORAGE_PROVIDER=local` 을 쓰지 않는다 — DB 를 공유하므로 행은 운영 DB 에, 파일은 노트북에만 남는다([`apps/back/README.md`](../../apps/back/README.md)).
 
 CI 시크릿에는 앱 키가 없다(`deploy-*.yml` · `ci-back.yml` 확인).
 
@@ -222,4 +244,4 @@ CI 시크릿에는 앱 키가 없다(`deploy-*.yml` · `ci-back.yml` 확인).
 | Caddy GET 전용 시뮬레이션 | 서명 GET 200 · Range 206 · 서명 PUT/DELETE 405 · 41145 형태 PUT 405 · S3 Select POST 405 |
 
 **미검증** — 41145 를 MinIO 에 직접 재현하지 못했다(페이로드 불확실, 두 버전 모두 400). Silo 의 수정은
-릴리스 노트와 수정 커밋 포함 여부로만 확인했다. 버킷 anonymous 정책은 레포 밖이라 확인하지 않았다.
+릴리스 노트와 수정 커밋 포함 여부로만 확인했고, 공개 경로의 쓰기는 5단계에서 따로 막았다. 버킷 anonymous 정책은 3단계에서 private 로 확인했다(「실행 결과」).

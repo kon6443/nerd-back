@@ -544,9 +544,9 @@ docker exec -it "$cid" sh -lc '
 - [ ] 리버스 프록시 라우트 (09-07 확인: 설정 가능)
 - [ ] 백엔드 `.env` — `S3_ENDPOINT` · `S3_PUBLIC_URL` · `S3_BUCKET_NAME` · `S3_ACCESS_KEY_ID` · `S3_SECRET_ACCESS_KEY`
 
-**미검증** — 이 스택은 아직 배포한 적이 없다. 특히 `healthcheck` 의 `mc ready local` 은 MinIO
-릴리스마다 이미지 구성이 달라 **첫 배포에서 healthy 로 뜨는지 확인해야 한다.** 안 되면 그 블록을
-지우고 재배포한다 — 재시작 루프를 피하는 것이 먼저다.
+**배포됨** — 현재 이미지는 Silo 이고 `healthcheck` 의 `mc ready local` 로 healthy 를 확인했다(2026-12-15).
+`mc` 포함 여부는 릴리스마다 다를 수 있으니 이미지를 바꿀 때 다시 확인한다. 교체·롤백 절차는
+[tasks-storage-security.md](tasks-storage-security.md) 가 소유한다.
 
 **라이선스** — MinIO 는 AGPLv3 이고 2025 년에 커뮤니티 에디션 정책이 바뀌었다.
 09-07 확인: **대회용이고 상용화 계획이 없어 문제 없음.** 상용화하게 되면 이 줄을 다시 본다.
