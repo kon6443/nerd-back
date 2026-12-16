@@ -301,6 +301,10 @@ docker service update --rollback prod_nerd_db_mysql    # MySQL 설정 되돌리�
 docker stack rm prod_nerd_db                           # 스택 제거 — 볼륨·데이터는 남는다. 볼륨은 명시적으로만 지운다
 ```
 
+**스토리지(`prod_nerd_storage`)** 는 이미지를 yml 로만 바꾸고 되돌린다(revert 커밋 → `deploy-storage`).
+⚠️ 업스트림 MinIO 이미지는 레지스트리에서 사라졌다 — 되돌릴 이미지는 `docker save` tar 로 보관해 두고
+`docker load` 후 배포한다. 절차는 [`tasks/tasks-storage-security.md`](tasks/tasks-storage-security.md) 「3. 롤백」.
+
 Caddy 는 블록을 제거한 뒤 `caddy validate && caddy reload`.
 
 ---
